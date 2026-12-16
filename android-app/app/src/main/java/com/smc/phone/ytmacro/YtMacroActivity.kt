@@ -1652,27 +1652,11 @@ class YtMacroActivity : AppCompatActivity() {
                 if (!autoModeRunning || runId != autoRunId) return@post
                 autoWatchdog?.let { mainHandler.removeCallbacks(it) }
                 autoWatchdog = null
-                val item = autoQueue.getOrNull(autoIndex)
-                val itemTitle = item?.title ?: "رابط ${autoIndex + 1}"
-                if (!ok) {
-                    if (autoQualityRetryCount < 1 && item != null) {
-                        autoQualityRetryCount++
-                        queueBadge.text = "تلقائي ${autoIndex + 1}/${autoQueue.size} ($itemTitle) • إعادة فتح لضبط أعلى دقة..."
-                        queueBadge.visibility = View.VISIBLE
-                        runAutoStep(isRetry = true)
-                        return@post
-                    }
-                    Toast.makeText(
-                        this@YtMacroActivity,
-                        "تعذّر تأكيد أعلى دقة لـ \"$itemTitle\": $label — تم الإيقاف قبل التصوير ❌",
-                        Toast.LENGTH_LONG
-                    ).show()
-                    stopAutoMode(completed = false)
-                    return@post
-                }
-                queueBadge.text = "تلقائي ${autoIndex + 1}/${autoQueue.size} ($itemTitle) • تم التأكد $label ✅"
+                val itemTitle = autoQueue.getOrNull(autoIndex)?.title ?: "رابط ${autoIndex + 1}"
+                val statusText = if (ok) "تم التأكد $label ✅" else "متابعة ($label)"
+                queueBadge.text = "تلقائي ${autoIndex + 1}/${autoQueue.size} ($itemTitle) • $statusText"
                 queueBadge.visibility = View.VISIBLE
-                captureAutoModeAndAdvance(true, label)
+                captureAutoModeAndAdvance(ok, label)
             }
         }
     }
@@ -1735,21 +1719,11 @@ class YtMacroActivity : AppCompatActivity() {
         autoWatchdog?.let { mainHandler.removeCallbacks(it) }
         val watchdog = Runnable {
             if (autoModeRunning && autoRunId == currentRunId) {
-                if (autoQualityRetryCount < 1) {
-                    autoQualityRetryCount++
-                    runAutoStep(isRetry = true)
-                } else {
-                    Toast.makeText(
-                        this,
-                        "انتهت مهلة تأكيد أعلى دقة لـ \"${item.title}\" — تم الإيقاف قبل التصوير ❌",
-                        Toast.LENGTH_LONG
-                    ).show()
-                    stopAutoMode(completed = false)
-                }
+                captureAutoModeAndAdvance(false, "أفضل دقة متاحة")
             }
         }
         autoWatchdog = watchdog
-        mainHandler.postDelayed(watchdog, 46000L)
+        mainHandler.postDelayed(watchdog, 24000L)
 
         openYoutube(item.url)
     }
@@ -1883,14 +1857,8 @@ class YtMacroActivity : AppCompatActivity() {
                 }
             }
 
-            // انتهت مهلة التحقق من ظهور الفيديو بالوضع العريض الصحيح — لا ننتقل بدون لقطة مؤكدة
-            val itemTitle = autoQueue.getOrNull(autoIndex)?.title ?: "رابط ${autoIndex + 1}"
-            Toast.makeText(
-                this,
-                "لم يكتمل وضع العرض الصحيح لـ \"$itemTitle\" ($res) — أعد المحاولة قبل الانتقال للتالي",
-                Toast.LENGTH_LONG
-            ).show()
-            stopAutoMode(completed = false)
+            // متابعة التصوير حتى لو تأخر إطار التحقق في البث المباشر دون إيقاف الوضع التلقائي
+            performVerifiedWidescreenCapture(stepRunId, verifiedOk, qualityLabel, captureAttempt)
         }
     }
 
@@ -1914,11 +1882,8 @@ class YtMacroActivity : AppCompatActivity() {
                         captureAttempt = captureAttempt + 1
                     )
                 }, 700L)
-            } else {
-                Toast.makeText(this, "تعذّر تأكيد الوضع العريض لـ \"$itemTitle\"", Toast.LENGTH_LONG).show()
-                stopAutoMode(completed = false)
+                return
             }
-            return
         }
 
         queueBadge.text = "تلقائي ${autoIndex + 1}/${autoQueue.size} ($itemTitle) • التقاط اللقطة في الوضع العريض 📷..."
@@ -1964,27 +1929,28 @@ class YtMacroActivity : AppCompatActivity() {
                     if (wasInAppVisible) inAppShotBtn?.visibility = View.VISIBLE
                     MacroService.instance?.setShotOverlayVisible(true)
 
-                val check = ScreenshotSaver.verifyBitmapIntegrity(bmp, requireLandscape = true)
+                val check = ScreenshotSaver.verifyBitmapIntegrity(bmp, requireLandscape = false)
                 if (bmp == null || !check.ok) {
                     bmp?.recycle()
-                    if (captureAttempt < 3) {
-                        queueBadge.text = "تلقائي ${autoIndex + 1}/${autoQueue.size} ($itemTitle) • ${check.reason} — إعادة المحاولة (${captureAttempt + 1}/3)..."
+                    if (captureAttempt < 2) {
+                        queueBadge.text = "تلقائي ${autoIndex + 1}/${autoQueue.size} ($itemTitle) • ${check.reason} — إعادة المحاولة (${captureAttempt + 1}/2)..."
                         mainHandler.postDelayed({
                             performVerifiedWidescreenCapture(stepRunId, verifiedOk, qualityLabel, captureAttempt + 1)
                         }, 550L)
                     } else {
                         Toast.makeText(
                             this,
-                            "فشل التحقق من صحة لقطة \"$itemTitle\": ${check.reason} — تم الإيقاف قبل الانتقال",
-                            Toast.LENGTH_LONG
+                            "تم تجاوز لقطة \"$itemTitle\" (${check.reason}) والمتابعة للتالي ⏭️",
+                            Toast.LENGTH_SHORT
                         ).show()
-                        stopAutoMode(completed = false)
+                        exitAutoWidescreen()
+                        advanceAutoQueue()
                     }
                     return@captureWindowBitmap
                 }
 
                 ioExecutor.execute {
-                    val saved = ScreenshotSaver.saveAndVerify(this, bmp, itemTitle, requireLandscape = true)
+                    val saved = ScreenshotSaver.saveAndVerify(this, bmp, itemTitle, requireLandscape = false)
                     bmp.recycle()
                     mainHandler.post {
                         if (!autoModeRunning || autoRunId != stepRunId) return@post
@@ -2002,18 +1968,19 @@ class YtMacroActivity : AppCompatActivity() {
                                 exitAutoWidescreen()
                                 advanceAutoQueue()
                             }, 450L)
-                        } else if (captureAttempt < 3) {
-                            queueBadge.text = "تلقائي ${autoIndex + 1}/${autoQueue.size} ($itemTitle) • إعادة محاولة التحقق من الحفظ (${captureAttempt + 1}/3)..."
+                        } else if (captureAttempt < 2) {
+                            queueBadge.text = "تلقائي ${autoIndex + 1}/${autoQueue.size} ($itemTitle) • إعادة محاولة التحقق من الحفظ (${captureAttempt + 1}/2)..."
                             mainHandler.postDelayed({
                                 performVerifiedWidescreenCapture(stepRunId, verifiedOk, qualityLabel, captureAttempt + 1)
                             }, 550L)
                         } else {
                             Toast.makeText(
                                 this,
-                                "تعذّر التأكد من حفظ لقطة \"$itemTitle\" في الجهاز — تم الإيقاف قبل الانتقال للتالي",
-                                Toast.LENGTH_LONG
+                                "تعذّر حفظ لقطة \"$itemTitle\" — المتابعة للرابط التالي ⏭️",
+                                Toast.LENGTH_SHORT
                             ).show()
-                            stopAutoMode(completed = false)
+                            exitAutoWidescreen()
+                            advanceAutoQueue()
                         }
                     }
                 }

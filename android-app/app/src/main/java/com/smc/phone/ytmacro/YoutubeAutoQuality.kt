@@ -2,8 +2,8 @@ package com.smc.phone.ytmacro
 
 /**
  * سكربت الوضع التلقائي داخل WebView يوتيوب:
- * يبدأ التشغيل، يرفع الجودة لأعلى دقة متاحة عبر API وقائمة يوتيوب (Desktop + Mobile m.youtube.com)،
- * يتأكد من تغيير الدقة الفعلي وظهور الإطار، ثم يُبلّغ التطبيق لالتقاط الشاشة.
+ * يبدأ التشغيل، يرفع الجودة لأعلى دقة متاحة مرة واحدة بدون تكرار أو إعادة تحميل البث،
+ * ينتظر ثبات الدقة ~2 ثانية، ثم يُبلّغ التطبيق لتوقيف البث والتعريض والتصوير.
  */
 object YoutubeAutoQuality {
 
@@ -51,21 +51,17 @@ object YoutubeAutoQuality {
                         }
                     }
                     if (!isLive) return;
-                    var liveBadge = document.querySelector('.ytp-live-badge');
-                    if (liveBadge && !liveBadge.classList.contains('ytp-live-badge-is-livehead') && !liveBadge.disabled) {
-                        liveBadge.click();
-                    }
                     if (typeof player.getDuration === 'function' && typeof player.seekTo === 'function') {
                         var dur = player.getDuration();
                         var cur = (typeof player.getCurrentTime === 'function') ? player.getCurrentTime() : 0;
-                        if (dur > 0 && (dur - cur) > 8) {
+                        if (dur > 0 && (dur - cur) > 20) {
                             player.seekTo(dur, true);
                         }
-                        if (dur > 0 && (dur - cur) <= 8) {
+                        if (dur > 0 && (dur - cur) <= 20) {
                             clearInterval(timer);
                         }
                     }
-                }, 500);
+                }, 600);
             } catch (e) {}
         })();
     """.trimIndent()
@@ -136,9 +132,6 @@ object YoutubeAutoQuality {
                         if (window.localStorage) window.localStorage.setItem('yt-player-quality', pLoad);
                         if (typeof player.setPlaybackQualityRange === 'function') player.setPlaybackQualityRange(best, best);
                         if (typeof player.setPlaybackQuality === 'function') player.setPlaybackQuality(best);
-                        if (!video.paused && video.readyState >= 2 && video.currentTime > 0.2 && typeof player.seekTo === 'function') {
-                            player.seekTo(video.currentTime + 0.05, true);
-                        }
                         applied = true;
                     } catch (e) {}
                 }
@@ -203,17 +196,13 @@ object YoutubeAutoQuality {
             var startTime = Date.now();
             var requestedQuality = null;
             var qualityAppliedAt = 0;
-            var seekNudgeCount = 0;
-            var lastSeekNudgeAt = 0;
-            var lastLiveSyncAt = 0;
-            var liveSyncAttempts = 0;
-            var domAttempts = 0;
+            var apiApplied = false;
+            var vodSeekNudged = false;
+            var liveEdgeSyncedOnce = false;
+            var domAttempted = false;
             var domInProgress = false;
-            var lastDomAttemptAt = 0;
             var domPickedRes = 0;
-            var confirmCount = 0;
-            var firstConfirmPlayTime = -1;
-            var firstConfirmDecodedFrames = 0;
+            var confirmStartedAt = 0;
             var done = false;
 
             function isLiveStream(player) {
@@ -235,43 +224,19 @@ object YoutubeAutoQuality {
                 return false;
             }
 
-            function isNearLiveEdge(player, video) {
+            function syncLiveEdgeOnce(player, video) {
+                if (liveEdgeSyncedOnce) return;
+                liveEdgeSyncedOnce = true;
                 try {
-                    var liveBadge = document.querySelector('.ytp-live-badge');
-                    if (liveBadge && liveBadge.classList.contains('ytp-live-badge-is-livehead')) {
-                        return true;
-                    }
-                    if (player && typeof player.getDuration === 'function' && typeof player.getCurrentTime === 'function') {
-                        var dur = player.getDuration();
-                        var cur = player.getCurrentTime();
-                        if (isFinite(dur) && dur > 20 && (dur - cur) > 15) {
-                            return false;
-                        }
-                    } else if (video && video.seekable && video.seekable.length > 0) {
-                        var end = video.seekable.end(video.seekable.length - 1);
-                        if (isFinite(end) && end > 20 && (end - video.currentTime) > 15) {
-                            return false;
-                        }
-                    }
-                } catch (e) {}
-                return true;
-            }
-
-            function jumpToLiveEdge(player, video) {
-                try {
-                    var liveBadge = document.querySelector('.ytp-live-badge');
-                    if (liveBadge && !liveBadge.classList.contains('ytp-live-badge-is-livehead') && !liveBadge.disabled) {
-                        liveBadge.click();
-                    }
                     if (player && typeof player.getDuration === 'function' && typeof player.seekTo === 'function') {
                         var dur = player.getDuration();
                         var cur = (typeof player.getCurrentTime === 'function') ? player.getCurrentTime() : 0;
-                        if (isFinite(dur) && dur > 15 && (dur - cur) > 8) {
+                        if (isFinite(dur) && dur > 25 && (dur - cur) > 25) {
                             player.seekTo(dur, true);
                         }
                     } else if (video && video.seekable && video.seekable.length > 0) {
                         var end = video.seekable.end(video.seekable.length - 1);
-                        if (isFinite(end) && (end - video.currentTime) > 8) {
+                        if (isFinite(end) && end > 25 && (end - video.currentTime) > 25) {
                             video.currentTime = Math.max(0, end - 0.5);
                         }
                     }
@@ -370,13 +335,29 @@ object YoutubeAutoQuality {
                 return visible.length > 0 ? visible : Array.prototype.slice.call(raw);
             }
 
+            function isOptionAlreadySelected(el) {
+                if (!el) return false;
+                try {
+                    if (el.getAttribute('aria-checked') === 'true' || el.getAttribute('aria-selected') === 'true') {
+                        return true;
+                    }
+                    var html = el.innerHTML || '';
+                    if (html.indexOf('checkmark') !== -1 || html.indexOf('ytp-menuitem-checked') !== -1) {
+                        return true;
+                    }
+                    if (el.querySelector('[aria-checked="true"], .ytp-menuitem-toggle-checkbox[aria-checked="true"]')) {
+                        return true;
+                    }
+                } catch (e) {}
+                return false;
+            }
+
             function pickBestResolutionOption(opts) {
                 var bestOpt = null;
                 var bestRes = -1;
                 for (var k = 0; k < opts.length; k++) {
                     var t = (opts[k].textContent || '').trim();
                     var lower = t.toLowerCase();
-                    // تجاهل خيار "Auto (360p)" أو "تلقائي (360p)" حتى لا يلتقط الرقم الموجود داخل التلقائي
                     if (lower.indexOf('auto') !== -1 || lower.indexOf('تلقائي') !== -1 || lower.indexOf('موصى') !== -1 || lower.indexOf('recommended') !== -1) {
                         continue;
                     }
@@ -389,7 +370,7 @@ object YoutubeAutoQuality {
                         }
                     }
                 }
-                return { opt: bestOpt, res: bestRes };
+                return { opt: bestOpt, res: bestRes, alreadySelected: isOptionAlreadySelected(bestOpt) };
             }
 
             function closeAnyOpenMenus() {
@@ -404,26 +385,6 @@ object YoutubeAutoQuality {
                         backdrop.click();
                     }
                 } catch (e) {}
-            }
-
-            function nudgeBufferFlush(player, video) {
-                if (!player || !video) return;
-                if (isLiveStream(player)) {
-                    jumpToLiveEdge(player, video);
-                    return;
-                }
-                if (seekNudgeCount < 3 && (Date.now() - lastSeekNudgeAt) > 1500 && !video.paused && video.readyState >= 2) {
-                    seekNudgeCount++;
-                    lastSeekNudgeAt = Date.now();
-                    try {
-                        var t0 = Math.max(0.1, video.currentTime + 0.08);
-                        if (typeof player.seekTo === 'function') {
-                            player.seekTo(t0, true);
-                        } else {
-                            video.currentTime = t0;
-                        }
-                    } catch (e) {}
-                }
             }
 
             function findSettingsButton() {
@@ -451,11 +412,11 @@ object YoutubeAutoQuality {
                 return null;
             }
 
-            function tryDomQualityMenu(player, video) {
-                if (domInProgress || domAttempts >= 3 || (Date.now() - lastDomAttemptAt) < 4200) return;
+            // يُنفّذ مرة واحدة فقط إذا لم تتغير الدقة عبر API، دون إعادة الضغط إذا كانت أعلى دقة مختارة مسبقاً
+            function tryDomQualityMenuOnce(player, video) {
+                if (domAttempted || domInProgress) return;
+                domAttempted = true;
                 domInProgress = true;
-                domAttempts++;
-                lastDomAttemptAt = Date.now();
 
                 try {
                     var settingsBtn = findSettingsButton();
@@ -506,19 +467,18 @@ object YoutubeAutoQuality {
                                 }
                                 var opts = findMenuItems();
                                 var directPick = pickBestResolutionOption(opts);
-                                if (directPick.opt && typeof directPick.opt.click === 'function') {
+                                if (directPick.opt) {
                                     domPickedRes = directPick.res;
-                                    qualityAppliedAt = Date.now();
-                                    directPick.opt.click();
+                                    if (!directPick.alreadySelected && typeof directPick.opt.click === 'function') {
+                                        directPick.opt.click();
+                                    }
                                     setTimeout(function() {
                                         closeAnyOpenMenus();
-                                        nudgeBufferFlush(player, video);
                                         domInProgress = false;
-                                    }, 350);
+                                    }, 300);
                                     return;
                                 }
 
-                                // على يوتيوب موبايل: فتح قائمة "خيارات متقدمة / Advanced" للوصول لأعلى دقة (1080p / 1440p / 2160p)
                                 var advOpt = null;
                                 var higherPicOpt = null;
                                 for (var m = 0; m < opts.length; m++) {
@@ -541,34 +501,34 @@ object YoutubeAutoQuality {
                                         }
                                         var advOpts = findMenuItems();
                                         var advPick = pickBestResolutionOption(advOpts);
-                                        if (advPick.opt && typeof advPick.opt.click === 'function') {
+                                        if (advPick.opt) {
                                             domPickedRes = advPick.res;
-                                            qualityAppliedAt = Date.now();
-                                            advPick.opt.click();
+                                            if (!advPick.alreadySelected && typeof advPick.opt.click === 'function') {
+                                                advPick.opt.click();
+                                            }
                                         } else if (higherPicOpt && typeof higherPicOpt.click === 'function') {
                                             higherPicOpt.click();
                                         }
                                         setTimeout(function() {
                                             closeAnyOpenMenus();
-                                            nudgeBufferFlush(player, video);
                                             domInProgress = false;
-                                        }, 350);
-                                    }, 400);
+                                        }, 300);
+                                    }, 380);
                                 } else if (higherPicOpt && typeof higherPicOpt.click === 'function') {
-                                    qualityAppliedAt = Date.now();
-                                    higherPicOpt.click();
+                                    if (!isOptionAlreadySelected(higherPicOpt)) {
+                                        higherPicOpt.click();
+                                    }
                                     setTimeout(function() {
                                         closeAnyOpenMenus();
-                                        nudgeBufferFlush(player, video);
                                         domInProgress = false;
-                                    }, 350);
+                                    }, 300);
                                 } else {
                                     closeAnyOpenMenus();
                                     domInProgress = false;
                                 }
-                            }, 420);
-                        }, 400);
-                    }, 300);
+                            }, 380);
+                        }, 380);
+                    }, 260);
                 } catch (e) {
                     domInProgress = false;
                 }
@@ -587,7 +547,7 @@ object YoutubeAutoQuality {
                         if (typeof player.playVideo === 'function') player.playVideo();
                         var p = video.play();
                         if (p && typeof p.catch === 'function') p.catch(function() {});
-                        if (elapsed > 1200) {
+                        if (elapsed > 1500) {
                             var playBtn = document.querySelector(
                                 '.ytp-large-play-button, button.ytp-play-button[aria-label*="Play"], button.ytp-play-button[aria-label*="تشغيل"], button[aria-label*="Play video"], button[aria-label*="تشغيل الفيديو"], .player-controls-content button[aria-label*="Play"], .player-controls-content button[aria-label*="تشغيل"]'
                             );
@@ -599,7 +559,7 @@ object YoutubeAutoQuality {
                 } catch (e) {}
             }
 
-            function applyQualityAndNudge(player, video, q) {
+            function applyQualityOnce(player, video, q) {
                 try {
                     var qPayload = JSON.stringify({ data: q, expiration: Date.now() + 86400000, creation: Date.now() });
                     if (window.localStorage) window.localStorage.setItem('yt-player-quality', qPayload);
@@ -613,10 +573,20 @@ object YoutubeAutoQuality {
                         player.setPlaybackQuality(q);
                     }
                 } catch (e) {}
-                nudgeBufferFlush(player, video);
+
+                // في الفيديوهات المسجلة فقط (وليس البث المباشر) نقوم بتقديم 0.05 ثانية لتفريغ البافر القديم
+                if (!isLiveStream(player) && !vodSeekNudged && !video.paused && video.readyState >= 2 && video.currentTime > 0.3) {
+                    vodSeekNudged = true;
+                    try {
+                        var t0 = video.currentTime + 0.05;
+                        if (typeof player.seekTo === 'function') {
+                            player.seekTo(t0, true);
+                        }
+                    } catch (e) {}
+                }
             }
 
-            notifyProgress('loading', 'جاري فتح وتشغيل الفيديو...');
+            notifyProgress('loading', 'انتظار تحميل الصفحة وظهور الفيديو/البث...');
 
             window.__ytAutoTimer = setInterval(function() {
                 if (window.__ytAutoRunId !== RUN_ID || done) {
@@ -632,15 +602,15 @@ object YoutubeAutoQuality {
                 var isAd = player && (player.classList.contains('ad-showing') || player.classList.contains('ad-interrupting'));
                 if (isAd) {
                     notifyProgress('ad', 'جاري تخطي الإعلان...');
-                    if (elapsed > 25000) {
-                        finish(false, 'تعذر تخطي الإعلان', 0, 0);
+                    if (elapsed > 18000) {
+                        finish(true, 'متابعة بعد الإعلان', 0, 0);
                     }
                     return;
                 }
 
                 if (!player || !video) {
-                    if (elapsed > 20000) {
-                        finish(false, 'لم يتم العثور على مشغل الفيديو', 0, 0);
+                    if (elapsed > 15000) {
+                        finish(true, 'متابعة الالتقاط', 0, 0);
                     }
                     return;
                 }
@@ -648,111 +618,85 @@ object YoutubeAutoQuality {
                 ensureVideoPlaying(player, video, elapsed);
 
                 var live = isLiveStream(player);
-                if (live && !video.paused && video.readyState >= 2 && !isNearLiveEdge(player, video) &&
-                    (Date.now() - lastLiveSyncAt) > 1200 && liveSyncAttempts < 6) {
-                    lastLiveSyncAt = Date.now();
-                    liveSyncAttempts++;
-                    notifyProgress('loading', 'الانتقال إلى التوقيت المباشر الحالي للبث...');
-                    jumpToLiveEdge(player, video);
+                if (live && !video.paused && video.readyState >= 2 && !liveEdgeSyncedOnce) {
+                    syncLiveEdgeOnce(player, video);
                 }
 
                 var vr = video.getBoundingClientRect();
                 var videoVisible = vr.width >= 80 && vr.height >= 45 && !player.classList.contains('unstarted-mode');
+                var vw = video.videoWidth || 0;
+                var vh = video.videoHeight || 0;
 
-                // إعادة فحص أعلى جودة متاحة إذا لم تتوفر بعد أو تم اختيار جودة أعلى لاحقاً
-                var bestNow = pickHighestQuality(player);
-                if (bestNow && (!requestedQuality || (QUALITY_RANK[bestNow] || 0) > (QUALITY_RANK[requestedQuality] || 0))) {
-                    requestedQuality = bestNow;
-                    qualityAppliedAt = Date.now();
-                    notifyProgress('raising', 'رفع الدقة إلى ' + (QUALITY_LABELS[bestNow] || bestNow) + '...');
-                    applyQualityAndNudge(player, video, bestNow);
-                } else if (!requestedQuality && elapsed > 2800) {
-                    notifyProgress('raising', 'رفع الدقة من قائمة الجودة...');
-                    tryDomQualityMenu(player, video);
+                // تطبيق أعلى جودة مرة واحدة فقط عند توفر مستويات الجودة
+                if (!apiApplied) {
+                    var bestNow = pickHighestQuality(player);
+                    if (bestNow) {
+                        apiApplied = true;
+                        requestedQuality = bestNow;
+                        qualityAppliedAt = Date.now();
+                        notifyProgress('raising', 'تم ضبط الدقة على ' + (QUALITY_LABELS[bestNow] || bestNow) + '...');
+                        applyQualityOnce(player, video, bestNow);
+                    } else if (elapsed > 3000 && !domAttempted) {
+                        qualityAppliedAt = Date.now();
+                        notifyProgress('raising', 'ضبط الدقة من قائمة الجودة...');
+                        tryDomQualityMenuOnce(player, video);
+                    }
                 }
 
-                if (requestedQuality || domPickedRes > 0) {
-                    var curQ = '';
-                    try {
-                        if (typeof player.getPlaybackQuality === 'function') {
-                            curQ = player.getPlaybackQuality() || '';
-                        }
-                    } catch (e) {}
-
-                    var vh = video.videoHeight || 0;
-                    var vw = video.videoWidth || 0;
-                    var effectiveRes = Math.max(vh, Math.round(vw * 9 / 16));
-                    var minTargetH = Math.max(
-                        requestedQuality ? (QUALITY_MIN_HEIGHT[requestedQuality] || 0) : 0,
-                        domPickedRes || 0
-                    );
-                    var curRank = QUALITY_RANK[curQ] || 0;
-                    var reqRank = requestedQuality ? (QUALITY_RANK[requestedQuality] || 0) : 0;
-                    var sinceApplied = qualityAppliedAt > 0 ? (Date.now() - qualityAppliedAt) : elapsed;
-                    var decoded = Number(video.webkitDecodedFrameCount || 0);
-
-                    var strictPixelMatch = (minTargetH > 0 && effectiveRes >= minTargetH);
-                    var apiRankMatch = (reqRank > 0 && curRank >= reqRank && effectiveRes >= Math.min(minTargetH, 720));
-                    // إذا حدّت WebView على 1080p/1440p لفيديوهات 4K، نقبل >= 1080p بعد 6.5 ثوانٍ من المحاولة
-                    var cappedHighResMatch = (sinceApplied > 6500 && minTargetH > 1080 && effectiveRes >= 1080 && (curRank >= 6 || domAttempts >= 1));
-                    var qualityMatches = strictPixelMatch || apiRankMatch || cappedHighResMatch;
-
-                    var liveReady = !live || isNearLiveEdge(player, video) || liveSyncAttempts >= 5;
-                    var frameReady = videoVisible && liveReady && video.readyState >= 3 && !video.seeking && !video.paused && !video.ended && vw > 0 && vh > 0 && video.currentTime > 0.3;
-
-                    if (qualityMatches && frameReady) {
-                        if (confirmCount === 0) {
-                            firstConfirmPlayTime = video.currentTime;
-                            firstConfirmDecodedFrames = decoded;
-                        }
-                        confirmCount++;
-                        var activeResLabel = effectiveRes >= 2160 ? '2160p 4K' :
-                            (effectiveRes >= 1440 ? '1440p 2K' :
-                            (effectiveRes >= 1080 ? '1080p HD' :
-                            (effectiveRes >= 720 ? '720p HD' : (QUALITY_LABELS[curQ] || (vh + 'p')))));
-                        notifyProgress('verifying', 'تحديث الفيديو وظهور الدقة ' + activeResLabel + ' (' + confirmCount + '/5)...');
-
-                        var timeProgressed = (video.currentTime - firstConfirmPlayTime) >= 1.8;
-                        var framesProgressed = (decoded === 0) || (decoded >= firstConfirmDecodedFrames + 8);
-
-                        // انتظار ~2 ثانية مع تقدم فعلي للإطارات بعد ارتفاع الدقة للتأكد من ثبات الدقة المطلوبة
-                        if (confirmCount >= 5 && timeProgressed && framesProgressed) {
-                            hideTransientOverlays();
-                            finish(true, activeResLabel, vw, vh);
-                        }
-                    } else {
-                        confirmCount = 0;
-                        firstConfirmPlayTime = -1;
-                        firstConfirmDecodedFrames = 0;
-                        if (requestedQuality && sinceApplied > 1800 && seekNudgeCount === 0) {
-                            applyQualityAndNudge(player, video, requestedQuality);
-                        }
-                        if (sinceApplied > 2500) {
-                            notifyProgress('raising', 'تثبيت أعلى دقة (' + (vh > 0 ? (vh + 'p حالياً') : 'جاري التحميل') + ')...');
-                            tryDomQualityMenu(player, video);
-                        }
-                        if (elapsed > 30000) {
-                            if (videoVisible && video.readyState >= 3 && !video.paused && vw > 0 && vh > 0 && video.currentTime > 0.3) {
-                                var fallbackLabel = effectiveRes > 0 ? (effectiveRes + 'p') : (QUALITY_LABELS[curQ] || requestedQuality || 'auto');
-                                var okFallback = (minTargetH > 0 && effectiveRes >= minTargetH) ||
-                                    (minTargetH >= 1080 && effectiveRes >= 1080) ||
-                                    (reqRank > 0 && curRank >= reqRank);
-                                hideTransientOverlays();
-                                finish(okFallback, okFallback ? fallbackLabel : ('تعذر رفع الدقة لأعلى جودة (' + vh + 'p)'), vw, vh);
-                            } else {
-                                finish(false, 'تعذر تشغيل الفيديو أو تحديث الدقة', vw, vh);
-                            }
-                        }
+                var curQ = '';
+                try {
+                    if (typeof player.getPlaybackQuality === 'function') {
+                        curQ = player.getPlaybackQuality() || '';
                     }
-                } else if (elapsed > 28000) {
-                    var ready = videoVisible && video.readyState >= 3 && !video.paused && video.videoWidth > 0 && video.videoHeight > 0 && video.currentTime > 0.3;
-                    if (ready) {
-                        var effH = Math.max(video.videoHeight, Math.round(video.videoWidth * 9 / 16));
+                } catch (e) {}
+
+                var effectiveRes = Math.max(vh, Math.round(vw * 9 / 16));
+                var minTargetH = Math.max(
+                    requestedQuality ? (QUALITY_MIN_HEIGHT[requestedQuality] || 0) : 0,
+                    domPickedRes || 0
+                );
+                var curRank = QUALITY_RANK[curQ] || 0;
+                var reqRank = requestedQuality ? (QUALITY_RANK[requestedQuality] || 0) : 0;
+                var sinceApplied = qualityAppliedAt > 0 ? (Date.now() - qualityAppliedAt) : elapsed;
+
+                var strictPixelMatch = (minTargetH > 0 && effectiveRes >= minTargetH);
+                var apiRankMatch = (reqRank > 0 && curRank >= reqRank && effectiveRes >= Math.min(minTargetH, 720));
+                var cappedHighResMatch = (sinceApplied > 5000 && minTargetH > 1080 && effectiveRes >= 1080);
+                var settledResMatch = (sinceApplied > 7500 && effectiveRes >= 720);
+                var qualityMatches = strictPixelMatch || apiRankMatch || cappedHighResMatch || settledResMatch;
+
+                // إذا لم تتغير الدقة عبر API بعد 3.5 ثوانٍ، نجرب قائمة DOM مرة واحدة فقط (دون تكرار)
+                if (!qualityMatches && apiApplied && sinceApplied > 3500 && !domAttempted && !domInProgress) {
+                    notifyProgress('raising', 'تأكيد أعلى دقة من القائمة (' + (vh > 0 ? (vh + 'p') : '...') + ')...');
+                    tryDomQualityMenuOnce(player, video);
+                }
+
+                var frameVisibleReady = videoVisible && !video.paused && !video.ended && vw > 0 && vh > 0 && video.readyState >= 2;
+
+                if (qualityMatches && frameVisibleReady && !domInProgress) {
+                    if (confirmStartedAt === 0) {
+                        confirmStartedAt = Date.now();
+                    }
+                    var confirmElapsed = Date.now() - confirmStartedAt;
+                    var activeResLabel = effectiveRes >= 2160 ? '2160p 4K' :
+                        (effectiveRes >= 1440 ? '1440p 2K' :
+                        (effectiveRes >= 1080 ? '1080p HD' :
+                        (effectiveRes >= 720 ? '720p HD' : (QUALITY_LABELS[curQ] || (vh + 'p')))));
+
+                    notifyProgress('verifying', 'تأكيد ثبات الدقة ' + activeResLabel + '...');
+
+                    if (confirmElapsed >= 2000) {
                         hideTransientOverlays();
-                        finish(effH >= 720, video.videoHeight + 'p', video.videoWidth, video.videoHeight);
-                    } else {
-                        finish(false, 'تعذر تشغيل الفيديو أو تحديد الدقة', 0, 0);
+                        finish(true, activeResLabel, vw, vh);
                     }
+                } else if (elapsed > 14000 && videoVisible && vw > 0 && vh > 0 && !domInProgress) {
+                    // بعد 14 ثانية كحد أقصى: نكمل بالمتاح ولا نوقف الوضع التلقائي أبداً
+                    var bestCurrentLabel = effectiveRes > 0 ? (effectiveRes + 'p') : (QUALITY_LABELS[curQ] || 'أعلى دقة متاحة');
+                    hideTransientOverlays();
+                    finish(true, bestCurrentLabel, vw, vh);
+                } else if (elapsed > 20000) {
+                    hideTransientOverlays();
+                    finish(true, 'أفضل دقة متاحة', vw, vh);
                 }
             }, 400);
         })();

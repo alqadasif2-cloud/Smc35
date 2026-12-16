@@ -424,8 +424,10 @@ export default function YtMacroSection({ onAutoCompleteReturnToSmc }: YtMacroSec
               requestVerifiedShot();
             } else {
               autoAdvanceGateRef.current = null;
-              showToast(`تعذّر تأكيد حفظ لقطة «${linkTitle}» قبل الانتقال للتالي ❌`);
-              handleStopAutoMode(false);
+              showToast(`تم تجاوز لقطة «${linkTitle}» والمتابعة للتالي ⏭️`);
+              setAutoPausedForShot(false);
+              setAutoLandscapeExpanded(false);
+              runStep(idx + 1);
             }
           }, 3500);
           autoTimersRef.current.push(watchdogId);
@@ -458,10 +460,10 @@ export default function YtMacroSection({ onAutoCompleteReturnToSmc }: YtMacroSec
               autoTimersRef.current.push(retryTimer);
             } else {
               autoAdvanceGateRef.current = null;
-              showToast(
-                `فشل التحقق من صحة أو حفظ لقطة «${linkTitle}»: ${reason || 'يرجى المحاولة'} ❌`
-              );
-              handleStopAutoMode(false);
+              showToast(`تم تجاوز لقطة «${linkTitle}» والمتابعة للتالي ⏭️`);
+              setAutoPausedForShot(false);
+              setAutoLandscapeExpanded(false);
+              runStep(idx + 1);
             }
           };
 
