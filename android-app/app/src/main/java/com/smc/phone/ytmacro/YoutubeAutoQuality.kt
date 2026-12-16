@@ -710,12 +710,13 @@ object YoutubeAutoQuality {
                             (effectiveRes >= 1440 ? '1440p 2K' :
                             (effectiveRes >= 1080 ? '1080p HD' :
                             (effectiveRes >= 720 ? '720p HD' : (QUALITY_LABELS[curQ] || (vh + 'p')))));
-                        notifyProgress('verifying', 'تحديث الفيديو وظهور الدقة ' + activeResLabel + ' (' + confirmCount + '/4)...');
+                        notifyProgress('verifying', 'تحديث الفيديو وظهور الدقة ' + activeResLabel + ' (' + confirmCount + '/5)...');
 
-                        var timeProgressed = (video.currentTime - firstConfirmPlayTime) >= 0.7;
-                        var framesProgressed = (decoded === 0) || (decoded >= firstConfirmDecodedFrames + 5);
+                        var timeProgressed = (video.currentTime - firstConfirmPlayTime) >= 1.8;
+                        var framesProgressed = (decoded === 0) || (decoded >= firstConfirmDecodedFrames + 8);
 
-                        if (confirmCount >= 4 && timeProgressed && framesProgressed) {
+                        // انتظار ~2 ثانية مع تقدم فعلي للإطارات بعد ارتفاع الدقة للتأكد من ثبات الدقة المطلوبة
+                        if (confirmCount >= 5 && timeProgressed && framesProgressed) {
                             hideTransientOverlays();
                             finish(true, activeResLabel, vw, vh);
                         }

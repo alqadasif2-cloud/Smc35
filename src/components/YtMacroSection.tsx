@@ -383,32 +383,35 @@ export default function YtMacroSection({ onAutoCompleteReturnToSmc }: YtMacroSec
       setAutoQualityLabel('2160p 4K (أعلى جودة)');
       setAutoStatusText(`تلقائي ${idx + 1}/${savedLinks.length} (${linkTitle}) • جاري فتح الرابط ورفع الدقة لأعلى جودة...`);
 
-      let wideTriggered = false;
-      const enterWideAndCapture = (confirmedLabel: string) => {
-        if (!autoRunningRef.current || wideTriggered) return;
-        wideTriggered = true;
+      let pauseAndWideTriggered = false;
+      const pauseThenWideAndCapture = (confirmedLabel: string) => {
+        if (!autoRunningRef.current || pauseAndWideTriggered) return;
+        pauseAndWideTriggered = true;
         autoQualityConfirmRef.current = null;
         setAutoQualityLabel(confirmedLabel);
-        setAutoLandscapeExpanded(true);
+
+        // 1) إيقاف تشغيل الفيديو أو البث أولاً بعد التأكد من الدقة
+        setAutoPausedForShot(true);
         setAutoStatusText(
-          `تلقائي ${idx + 1}/${savedLinks.length} (${linkTitle}) • تم تأكيد الدقة (${confirmedLabel}) ✅ • تكبير للوضع العريض ⛶`
+          `تلقائي ${idx + 1}/${savedLinks.length} (${linkTitle}) • تم تأكيد الدقة (${confirmedLabel}) ✅ • جاري إيقاف تشغيل الفيديو/البث ⏸...`
         );
         showToast(`تم تأكيد أعلى دقة (${confirmedLabel}) لـ «${linkTitle}» ✅`);
 
-        const tPause = window.setTimeout(() => {
+        // 2) بعد إيقاف التشغيل: تعريض الفيديو/البث إلى الوضع العريض
+        const tWide = window.setTimeout(() => {
           if (!autoRunningRef.current) return;
-          setAutoPausedForShot(true);
+          setAutoLandscapeExpanded(true);
           setAutoStatusText(
-            `تلقائي ${idx + 1}/${savedLinks.length} (${linkTitle}) • تم إيقاف تشغيل البث ⏸ • الاستعداد للالتقاط...`
+            `تلقائي ${idx + 1}/${savedLinks.length} (${linkTitle}) • تم الإيقاف ⏸ • تعريض الفيديو للوضع العريض ⛶...`
           );
-        }, 1200);
+        }, 700);
 
         let captureAttempt = 0;
         const requestVerifiedShot = () => {
           if (!autoRunningRef.current) return;
           setAutoPausedForShot(true);
           setAutoStatusText(
-            `تلقائي ${idx + 1}/${savedLinks.length} (${linkTitle}) • التصوير بعد الإيقاف والتحقق من الحفظ 📷...`
+            `تلقائي ${idx + 1}/${savedLinks.length} (${linkTitle}) • التقاط الصورة في الوضع العريض والتحقق من الحفظ 📷...`
           );
 
           const watchdogId = window.setTimeout(() => {
@@ -465,29 +468,34 @@ export default function YtMacroSection({ onAutoCompleteReturnToSmc }: YtMacroSec
           setShotTriggerSignal((n) => n + 1);
         };
 
-        const t4 = window.setTimeout(requestVerifiedShot, 1900);
-        autoTimersRef.current.push(tPause, t4);
+        // 3) بعد التعريض في الوضع العريض: التقاط الصورة
+        const tShot = window.setTimeout(requestVerifiedShot, 1750);
+        autoTimersRef.current.push(tWide, tShot);
       };
 
       autoQualityConfirmRef.current = (label: string) => {
-        if (!autoRunningRef.current || wideTriggered) return;
+        if (!autoRunningRef.current || pauseAndWideTriggered) return;
+        setAutoQualityLabel(label);
+        setAutoStatusText(
+          `تلقائي ${idx + 1}/${savedLinks.length} (${linkTitle}) • تم رفع الدقة إلى (${label}) — انتظار التأكد الفعلي...`
+        );
         const tConfirm = window.setTimeout(() => {
-          enterWideAndCapture(label);
-        }, 450);
+          pauseThenWideAndCapture(label);
+        }, 1800);
         autoTimersRef.current.push(tConfirm);
       };
 
       const tCheck = window.setTimeout(() => {
-        if (!autoRunningRef.current || wideTriggered) return;
+        if (!autoRunningRef.current || pauseAndWideTriggered) return;
         setAutoStatusText(
-          `تلقائي ${idx + 1}/${savedLinks.length} (${linkTitle}) • جاري التحقق من ثبات أعلى دقة...`
+          `تلقائي ${idx + 1}/${savedLinks.length} (${linkTitle}) • انتظار تحميل الفيديو والتأكد من تغيّر الدقة فعلياً...`
         );
-      }, 1300);
+      }, 1400);
 
       // Fallback if YouTube embed withholds quality telemetry cross-origin
       const tFallbackWide = window.setTimeout(() => {
-        enterWideAndCapture('2160p 4K (أعلى جودة)');
-      }, 2800);
+        pauseThenWideAndCapture('2160p 4K (أعلى جودة)');
+      }, 3400);
 
       autoTimersRef.current.push(tCheck, tFallbackWide);
     };

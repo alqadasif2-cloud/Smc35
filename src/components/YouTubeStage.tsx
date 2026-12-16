@@ -398,21 +398,31 @@ export const YouTubeStage: React.FC<YouTubeStageProps> = ({
     };
   }, [autoModeRunning, autoQualityLabel, isLandscapeExpanded, autoPausedForShot, activeYtId]);
 
-  // Pause stream/video playback before screenshot capture when Auto Mode requests pause
+  // Pause stream/video playback before expanding & capturing when Auto Mode requests pause
   useEffect(() => {
     if (!autoModeRunning) return;
     if (autoPausedForShot) {
       setIsVideoPlaying(false);
-      setActionLog('تم إيقاف تشغيل البث مؤقتًا قبل التصوير ⏸');
-      const targets = [iframeRef.current?.contentWindow, wideIframeRef.current?.contentWindow];
-      for (const win of targets) {
-        if (!win) continue;
-        try {
-          win.postMessage(JSON.stringify({ event: 'command', func: 'pauseVideo', args: [] }), '*');
-        } catch {
-          // Ignore cross-origin frame postMessage issues
+      setActionLog('تم إيقاف تشغيل البث مؤقتًا قبل التعريض والتصوير ⏸');
+      const sendPause = () => {
+        const targets = [iframeRef.current?.contentWindow, wideIframeRef.current?.contentWindow];
+        for (const win of targets) {
+          if (!win) continue;
+          try {
+            win.postMessage(JSON.stringify({ event: 'listening', id: 1 }), '*');
+            win.postMessage(JSON.stringify({ event: 'command', func: 'pauseVideo', args: [] }), '*');
+          } catch {
+            // Ignore cross-origin frame postMessage issues
+          }
         }
-      }
+      };
+      sendPause();
+      const t1 = window.setTimeout(sendPause, 450);
+      const t2 = window.setTimeout(sendPause, 950);
+      return () => {
+        window.clearTimeout(t1);
+        window.clearTimeout(t2);
+      };
     } else {
       setIsVideoPlaying(true);
     }
@@ -454,6 +464,12 @@ export const YouTubeStage: React.FC<YouTubeStageProps> = ({
 
         if (data.event === 'onReady') {
           sendHighestQualityCommands('hd2160', autoModeRunning && !autoPausedForShot);
+          if (autoModeRunning && autoPausedForShot) {
+            const targets = [iframeRef.current?.contentWindow, wideIframeRef.current?.contentWindow];
+            for (const win of targets) {
+              win?.postMessage(JSON.stringify({ event: 'command', func: 'pauseVideo', args: [] }), '*');
+            }
+          }
           return;
         }
 
@@ -1488,11 +1504,19 @@ export const YouTubeStage: React.FC<YouTubeStageProps> = ({
               <iframe
                 ref={wideIframeRef}
                 key={`wide-${activeYtId}-${adBlockEnabled ? 'nocookie' : 'std'}`}
-                onLoad={() => sendHighestQualityCommands('hd2160', autoModeRunning && !autoPausedForShot)}
+                onLoad={() => {
+                  sendHighestQualityCommands('hd2160', autoModeRunning && !autoPausedForShot);
+                  if (autoModeRunning && autoPausedForShot) {
+                    wideIframeRef.current?.contentWindow?.postMessage(
+                      JSON.stringify({ event: 'command', func: 'pauseVideo', args: [] }),
+                      '*'
+                    );
+                  }
+                }}
                 src={
                   adBlockEnabled
-                    ? `https://www.youtube-nocookie.com/embed/${activeYtId}?rel=0&playsinline=1&iv_load_policy=3&enablejsapi=1&vq=hd2160&hd=1${autoModeRunning ? '&autoplay=1' : ''}`
-                    : `https://www.youtube.com/embed/${activeYtId}?rel=0&playsinline=1&enablejsapi=1&vq=hd2160&hd=1${autoModeRunning ? '&autoplay=1' : ''}`
+                    ? `https://www.youtube-nocookie.com/embed/${activeYtId}?rel=0&playsinline=1&iv_load_policy=3&enablejsapi=1&vq=hd2160&hd=1${autoModeRunning && !autoPausedForShot ? '&autoplay=1' : ''}`
+                    : `https://www.youtube.com/embed/${activeYtId}?rel=0&playsinline=1&enablejsapi=1&vq=hd2160&hd=1${autoModeRunning && !autoPausedForShot ? '&autoplay=1' : ''}`
                 }
                 title={customYtId ? `YouTube (${customYtId})` : currentVideo.title}
                 allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"

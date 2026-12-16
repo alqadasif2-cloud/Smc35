@@ -789,7 +789,7 @@ class YtMacroActivity : AppCompatActivity() {
         }
     }
 
-    private fun enterAutoWidescreen() {
+    private fun enterAutoWidescreen(keepPaused: Boolean = false) {
         isAutoLandscape = true
         supportActionBar?.hide()
         if (::topBar.isInitialized) {
@@ -798,6 +798,20 @@ class YtMacroActivity : AppCompatActivity() {
         requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
         setFullscreenImmersive(true)
         if (::youtubeWebView.isInitialized) {
+            val playOrPauseJs = if (keepPaused) {
+                """
+                if (player && typeof player.pauseVideo === 'function') player.pauseVideo();
+                if (video && !video.paused && typeof video.pause === 'function') video.pause();
+                """.trimIndent()
+            } else {
+                """
+                if (video && video.paused) {
+                    if (player && typeof player.playVideo === 'function') player.playVideo();
+                    var pr = video.play();
+                    if (pr && typeof pr.catch === 'function') pr.catch(function(){});
+                }
+                """.trimIndent()
+            }
             youtubeWebView.evaluateJavascript(
                 """
                 (function() {
@@ -816,16 +830,12 @@ class YtMacroActivity : AppCompatActivity() {
                                 'video.html5-main-video, #movie_player video, ytm-player video { ' +
                                 'position: fixed !important; inset: 0 !important; width: 100vw !important; height: 100vh !important; ' +
                                 'top: 0 !important; left: 0 !important; object-fit: contain !important; background: #000 !important; } ' +
-                                '.ytp-chrome-top, .ytp-chrome-bottom, .ytp-gradient-top, .ytp-gradient-bottom, .ytp-watermark, .ytp-spinner, .ytp-bezel, .player-controls-content, .ytp-large-play-button { opacity: 0 !important; pointer-events: none !important; }';
+                                '.ytp-chrome-top, .ytp-chrome-bottom, .ytp-gradient-top, .ytp-gradient-bottom, .ytp-watermark, .ytp-spinner, .ytp-bezel, .ytp-pause-overlay, .player-controls-content, .ytp-large-play-button { opacity: 0 !important; pointer-events: none !important; }';
                             document.head.appendChild(style);
                         }
                         var player = document.getElementById('movie_player') || document.querySelector('.html5-video-player');
                         var video = document.querySelector('video.html5-main-video') || document.querySelector('video');
-                        if (video && video.paused) {
-                            if (player && typeof player.playVideo === 'function') player.playVideo();
-                            var pr = video.play();
-                            if (pr && typeof pr.catch === 'function') pr.catch(function(){});
-                        }
+                        $playOrPauseJs
                     } catch (e) {}
                 })();
                 """.trimIndent(),
@@ -1749,25 +1759,52 @@ class YtMacroActivity : AppCompatActivity() {
         autoRunId++
         val stepRunId = autoRunId
 
-        // 1) بعد التأكد الفعلي من ارتفاع الدقة وتحديث الفيديو: تكبير الشاشة أولاً إلى الوضع العريض
+        // 1) بعد التأكد الفعلي من ارتفاع الدقة وتغيير جودة الفيديو: إيقاف تشغيل الفيديو/البث أولاً
         val itemTitle = autoQueue.getOrNull(autoIndex)?.title ?: "رابط ${autoIndex + 1}"
-        queueBadge.text = "تلقائي ${autoIndex + 1}/${autoQueue.size} ($itemTitle) • تكبير الشاشة للوضع العريض..."
+        queueBadge.text = "تلقائي ${autoIndex + 1}/${autoQueue.size} ($itemTitle) • إيقاف تشغيل البث/الفيديو ⏸..."
         queueBadge.visibility = View.VISIBLE
-        enterAutoWidescreen()
 
-        // 2) انتظار اكتمال الدوران ثم التحقق الفعلي من أن الفيديو ظاهر ويعمل بإطارات حية في الوضع العريض قبل الالتقاط
-        mainHandler.postDelayed({
-            if (!autoModeRunning || autoRunId != stepRunId) return@postDelayed
-            waitForWidescreenFrameAndCapture(
-                stepRunId = stepRunId,
-                verifiedOk = verifiedOk,
-                qualityLabel = qualityLabel,
-                attempt = 0,
-                lastTimeMs = -1L,
-                lastDecoded = -1L,
-                okStreak = 0
-            )
-        }, 900L)
+        val pauseFirstJs = """
+            (function() {
+                try {
+                    var p = document.getElementById('movie_player') || document.querySelector('.html5-video-player');
+                    var v = document.querySelector('video.html5-main-video') || document.querySelector('video');
+                    if (p && typeof p.pauseVideo === 'function') p.pauseVideo();
+                    if (v && !v.paused && typeof v.pause === 'function') v.pause();
+                    var overlays = document.querySelectorAll('.ytp-pause-overlay, .ytp-bezel, .ytp-chrome-bottom, .ytp-gradient-bottom, .ytp-large-play-button, .player-controls-content');
+                    for (var i = 0; i < overlays.length; i++) {
+                        overlays[i].style.opacity = '0';
+                    }
+                    return (v && v.paused) ? 'paused' : 'pause_requested';
+                } catch (e) {
+                    return 'err';
+                }
+            })();
+        """.trimIndent()
+
+        youtubeWebView.evaluateJavascript(pauseFirstJs) {
+            if (!autoModeRunning || autoRunId != stepRunId) return@evaluateJavascript
+
+            // 2) بعد الإيقاف المؤقت: تعريض الفيديو/البث إلى الوضع العريض مع بقائه متوقفاً
+            mainHandler.postDelayed({
+                if (!autoModeRunning || autoRunId != stepRunId) return@postDelayed
+                queueBadge.text = "تلقائي ${autoIndex + 1}/${autoQueue.size} ($itemTitle) • تم الإيقاف ⏸ • تكبير للوضع العريض ⛶..."
+                queueBadge.visibility = View.VISIBLE
+                enterAutoWidescreen(keepPaused = true)
+
+                // 3) انتظار اكتمال الدوران ثم التحقق من ظهور الإطار المتوقف في الوضع العريض قبل الالتقاط
+                mainHandler.postDelayed({
+                    if (!autoModeRunning || autoRunId != stepRunId) return@postDelayed
+                    waitForWidescreenFrameAndCapture(
+                        stepRunId = stepRunId,
+                        verifiedOk = verifiedOk,
+                        qualityLabel = qualityLabel,
+                        attempt = 0,
+                        captureAttempt = 0
+                    )
+                }, 900L)
+            }, 350L)
+        }
     }
 
     private fun waitForWidescreenFrameAndCapture(
@@ -1775,9 +1812,6 @@ class YtMacroActivity : AppCompatActivity() {
         verifiedOk: Boolean,
         qualityLabel: String,
         attempt: Int,
-        lastTimeMs: Long,
-        lastDecoded: Long,
-        okStreak: Int,
         captureAttempt: Int = 0
     ) {
         if (!autoModeRunning || autoRunId != stepRunId) return
@@ -1792,19 +1826,20 @@ class YtMacroActivity : AppCompatActivity() {
                     var v = document.querySelector('video.html5-main-video') || document.querySelector('video');
                     if (!v) return 'no_video';
                     if (p && (p.classList.contains('ad-showing') || p.classList.contains('ad-interrupting'))) return 'ad';
-                    if (v.paused || (p && p.classList.contains('unstarted-mode'))) {
-                        if (p && typeof p.playVideo === 'function') p.playVideo();
-                        var pr = v.play();
-                        if (pr && typeof pr.catch === 'function') pr.catch(function(){});
-                        var pb = document.querySelector('.ytp-large-play-button, button[aria-label*="Play"], button[aria-label*="تشغيل"]');
-                        if (pb && typeof pb.click === 'function') pb.click();
-                        return 'paused';
+                    // ضمان بقاء الفيديو متوقفاً بعد التعريض
+                    if (!v.paused) {
+                        if (p && typeof p.pauseVideo === 'function') p.pauseVideo();
+                        if (typeof v.pause === 'function') v.pause();
+                        return 'pausing';
+                    }
+                    var overlays = document.querySelectorAll('.ytp-pause-overlay, .ytp-bezel, .ytp-chrome-bottom, .ytp-gradient-bottom, .ytp-large-play-button, .player-controls-content');
+                    for (var i = 0; i < overlays.length; i++) {
+                        overlays[i].style.opacity = '0';
                     }
                     var vpW = Math.max(window.innerWidth || 0, document.documentElement ? document.documentElement.clientWidth : 0);
                     var vpH = Math.max(window.innerHeight || 0, document.documentElement ? document.documentElement.clientHeight : 0);
-                    if (v.seeking || v.readyState < 2 || v.videoWidth <= 0 || v.videoHeight <= 0) return 'buffering';
-                    var d = Number(v.webkitDecodedFrameCount || 0);
-                    var frameInfo = v.videoWidth + 'x' + v.videoHeight + ':' + Math.round(v.currentTime * 1000) + ':' + d;
+                    if (v.readyState < 2 || v.videoWidth <= 0 || v.videoHeight <= 0) return 'buffering';
+                    var frameInfo = v.videoWidth + 'x' + v.videoHeight + ':' + Math.round(v.currentTime * 1000);
                     if (vpW <= vpH) return 'not_wide_vp:' + frameInfo;
                     var r = v.getBoundingClientRect();
                     if (r.width < vpW * 0.45 || r.height < vpH * 0.35) return 'not_wide_box:' + frameInfo;
@@ -1822,36 +1857,26 @@ class YtMacroActivity : AppCompatActivity() {
                 (res.startsWith("not_wide_box:") || (res.startsWith("not_wide_vp:") && attempt >= 4))
 
             if (res.startsWith("ok:") || (nativeCustomFullscreen && windowIsLandscape && res.startsWith("not_wide_")) || wideReadyFromNative) {
-                val parts = res.split(":")
-                val timeMs = parts.getOrNull(2)?.toLongOrNull() ?: (lastTimeMs + 350L).coerceAtLeast(1000L)
-                val decoded = parts.getOrNull(3)?.toLongOrNull() ?: 0L
-                val timeMoved = lastTimeMs >= 0L && timeMs > lastTimeMs
-                val framesMoved = decoded == 0L || lastDecoded < 0L || decoded > lastDecoded
-                val nextStreak = if (timeMoved && framesMoved) okStreak + 1 else 1
-
-                if (nextStreak >= 2 || (attempt >= 8 && timeMoved)) {
+                if (attempt >= 1 || wideReadyFromNative) {
                     performVerifiedWidescreenCapture(stepRunId, verifiedOk, qualityLabel, captureAttempt)
                     return@evaluateJavascript
                 }
-
-                if (attempt < 24) {
-                    mainHandler.postDelayed({
-                        waitForWidescreenFrameAndCapture(
-                            stepRunId, verifiedOk, qualityLabel,
-                            attempt + 1, timeMs, decoded, nextStreak, captureAttempt
-                        )
-                    }, 350L)
-                    return@evaluateJavascript
-                }
+                mainHandler.postDelayed({
+                    waitForWidescreenFrameAndCapture(
+                        stepRunId, verifiedOk, qualityLabel,
+                        attempt + 1, captureAttempt
+                    )
+                }, 300L)
+                return@evaluateJavascript
             } else {
                 if (res.startsWith("not_wide_") && attempt % 4 == 2) {
-                    enterAutoWidescreen()
+                    enterAutoWidescreen(keepPaused = true)
                 }
                 if (attempt < 24) {
                     mainHandler.postDelayed({
                         waitForWidescreenFrameAndCapture(
                             stepRunId, verifiedOk, qualityLabel,
-                            attempt + 1, lastTimeMs, lastDecoded, 0, captureAttempt
+                            attempt + 1, captureAttempt
                         )
                     }, 350L)
                     return@evaluateJavascript
@@ -1881,11 +1906,11 @@ class YtMacroActivity : AppCompatActivity() {
         val isLandscapeWindow = rootFrame.width > rootFrame.height
         if (!isAutoLandscape || !isLandscapeWindow) {
             if (captureAttempt < 3) {
-                enterAutoWidescreen()
+                enterAutoWidescreen(keepPaused = true)
                 mainHandler.postDelayed({
                     waitForWidescreenFrameAndCapture(
                         stepRunId, verifiedOk, qualityLabel,
-                        attempt = 0, lastTimeMs = -1L, lastDecoded = -1L, okStreak = 0,
+                        attempt = 0,
                         captureAttempt = captureAttempt + 1
                     )
                 }, 700L)
@@ -1896,21 +1921,21 @@ class YtMacroActivity : AppCompatActivity() {
             return
         }
 
-        queueBadge.text = "تلقائي ${autoIndex + 1}/${autoQueue.size} ($itemTitle) • إيقاف تشغيل البث ⏸ ثم التصوير..."
+        queueBadge.text = "تلقائي ${autoIndex + 1}/${autoQueue.size} ($itemTitle) • التقاط اللقطة في الوضع العريض 📷..."
         queueBadge.visibility = View.VISIBLE
 
         val wasInAppVisible = inAppShotBtn?.visibility == View.VISIBLE
         if (wasInAppVisible) inAppShotBtn?.visibility = View.INVISIBLE
         MacroService.instance?.setShotOverlayVisible(false)
 
-        val pauseBeforeShotJs = """
+        val confirmPausedOverlayCleanJs = """
             (function() {
                 try {
                     var p = document.getElementById('movie_player') || document.querySelector('.html5-video-player');
                     var v = document.querySelector('video.html5-main-video') || document.querySelector('video');
                     if (p && typeof p.pauseVideo === 'function') p.pauseVideo();
                     if (v && !v.paused && typeof v.pause === 'function') v.pause();
-                    var overlays = document.querySelectorAll('.ytp-pause-overlay, .ytp-bezel, .ytp-chrome-bottom, .ytp-gradient-bottom');
+                    var overlays = document.querySelectorAll('.ytp-pause-overlay, .ytp-bezel, .ytp-chrome-bottom, .ytp-gradient-bottom, .ytp-large-play-button, .player-controls-content');
                     for (var i = 0; i < overlays.length; i++) {
                         overlays[i].style.opacity = '0';
                     }
@@ -1921,7 +1946,7 @@ class YtMacroActivity : AppCompatActivity() {
             })();
         """.trimIndent()
 
-        youtubeWebView.evaluateJavascript(pauseBeforeShotJs) {
+        youtubeWebView.evaluateJavascript(confirmPausedOverlayCleanJs) {
             if (!autoModeRunning || autoRunId != stepRunId) {
                 if (wasInAppVisible) inAppShotBtn?.visibility = View.VISIBLE
                 MacroService.instance?.setShotOverlayVisible(true)
